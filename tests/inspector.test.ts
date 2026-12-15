@@ -384,6 +384,67 @@ test('global network logging intercepts XHR & fetch without duplicates and resto
     assert.ok(cfg._requestsInspectorId);
     interceptors.res!({ config: cfg, status: 200, headers: {}, data: { hello: 'world' } });
     assert.equal(useNetworkStore.getState().logs[0].queryParameters?.page, '1');
+
+    // attachRequestsInspector promotes its handlers to index 0 when attached AFTER app interceptors
+    useNetworkStore.getState().clearLogs();
+    const reqHandlers: Array<{ fulfilled: (cfg: AxiosLikeRequestConfig) => AxiosLikeRequestConfig }> = [
+      {
+        fulfilled: c => ({
+          ...c,
+          headers: { ...(c.headers as Record<string, string>), Authorization: 'Bearer late-attach' },
+        }),
+      },
+    ];
+    const resHandlers: Array<{
+      fulfilled?: (r: unknown) => unknown;
+      rejected?: (e: unknown) => unknown;
+    }> = [
+      {
+        fulfilled: r => r,
+        rejected: () => Promise.reject(new Error('NormalizedAppError')),
+      },
+    ];
+    const lateAxios: AxiosLikeInstance = {
+      interceptors: {
+        request: {
+          handlers: reqHandlers,
+          use: fn => reqHandlers.push({ fulfilled: fn as (c: AxiosLikeRequestConfig) => AxiosLikeRequestConfig }),
+        },
+        response: {
+          handlers: resHandlers,
+          use: (ok, err) =>
+            resHandlers.push({
+              fulfilled: ok as (r: unknown) => unknown,
+              rejected: err as (e: unknown) => unknown,
+            }),
+        },
+      },
+    };
+    attachRequestsInspector(lateAxios);
+    // Simulate Axios LIFO request execution (last handler -> index 0)
+    let reqCfg: AxiosLikeRequestConfig = { url: '/late', method: 'get', headers: {} };
+    for (let i = reqHandlers.length - 1; i >= 0; i -= 1) {
+      reqCfg = reqHandlers[i].fulfilled(reqCfg);
+    }
+    assert.equal(useNetworkStore.getState().logs[0].headers.Authorization, 'Bearer late-attach');
+
+    // Simulate Axios FIFO response error execution (index 0 -> last handler)
+    let errObj: unknown = {
+      config: reqCfg,
+      response: { status: 500, headers: {}, data: { error: 'SQL syntax' } },
+      message: 'Request failed with status code 500',
+    };
+    for (const h of resHandlers) {
+      try {
+        await h.rejected?.(errObj);
+      } catch (nextErr) {
+        errObj = nextErr;
+      }
+    }
+    assert.equal((errObj as Error).message, 'NormalizedAppError');
+    assert.equal(useNetworkStore.getState().logs[0].status, 'error');
+    assert.equal(useNetworkStore.getState().logs[0].response?.statusCode, 500);
+    assert.deepEqual(useNetworkStore.getState().logs[0].response?.body, { error: 'SQL syntax' });
   } finally {
     disableGlobalNetworkLogging();
     globalThis.XMLHttpRequest = originalGlobalXhr;

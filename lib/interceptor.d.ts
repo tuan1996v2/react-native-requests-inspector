@@ -21,6 +21,7 @@ export interface AxiosLikeError {
 }
 export interface AxiosLikeInterceptorManager<T> {
     use(onFulfilled?: ((value: T) => T | Promise<T>) | null, onRejected?: ((error: AxiosLikeError) => unknown) | null): number;
+    handlers?: unknown[];
 }
 export interface AxiosLikeInstance {
     interceptors: {

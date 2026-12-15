@@ -41,6 +41,7 @@ export interface AxiosLikeInterceptorManager<T> {
     onFulfilled?: ((value: T) => T | Promise<T>) | null,
     onRejected?: ((error: AxiosLikeError) => unknown) | null,
   ): number;
+  handlers?: unknown[];
 }
 
 export interface AxiosLikeInstance {
@@ -952,6 +953,16 @@ export const requestsInspectorAxiosInterceptor = {
   },
 };
 
+const promoteLastHandler = <T>(manager: AxiosLikeInterceptorManager<T>): void => {
+  const handlers = manager.handlers;
+  if (Array.isArray(handlers) && handlers.length > 1) {
+    const latest = handlers.pop();
+    if (latest !== undefined) {
+      handlers.unshift(latest);
+    }
+  }
+};
+
 export const attachRequestsInspector = (axiosInstance: AxiosLikeInstance): void => {
   const customAxios = axiosInstance as AxiosLikeInstance & {
     __requestsInspectorAttached?: boolean;
@@ -961,11 +972,17 @@ export const attachRequestsInspector = (axiosInstance: AxiosLikeInstance): void 
   }
   customAxios.__requestsInspectorAttached = true;
 
+  // Promote our handlers to index 0 so:
+  // - Request (Axios executes LIFO): runs LAST, after app auth/header interceptors.
+  // - Response (Axios executes FIFO): runs FIRST, before app error normalizers strip error.config/response.
   axiosInstance.interceptors.request.use(requestsInspectorAxiosInterceptor.request);
+  promoteLastHandler(axiosInstance.interceptors.request);
+
   axiosInstance.interceptors.response.use(
     requestsInspectorAxiosInterceptor.response,
     requestsInspectorAxiosInterceptor.error,
   );
+  promoteLastHandler(axiosInstance.interceptors.response);
 };
 
 export const requestsInspectorFetch = async (
